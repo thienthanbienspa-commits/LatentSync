@@ -24,3 +24,7 @@ Tiện ích bổ sung cho [LatentSync của ByteDance](https://github.com/byteda
 Upstream uses `configs/unet/stage2_512.yaml`, `ByteDance/LatentSync-1.6`, mặc định 20 steps và guidance 1.5. Tệp `studio/prepare.py` nhận video chứa audio; mẫu demo upstream có WAV riêng. Output được kiểm tra có video, audio và thời lượng phù hợp. Đây **không phải** đánh giá trực quan/điểm lip-sync; cần xem kết quả đầu tiên trước khi tăng quy mô.
 
 Không sử dụng workflow cho video của người không đồng ý hoặc để lừa dối. Mã nguồn Apache-2.0 không đồng nghĩa mọi checkpoint/dependency có cùng điều khoản. Tại thời điểm triển khai, quyền thương mại của chính checkpoint 1.6 cần xác minh riêng: [upstream issue #369](https://github.com/bytedance/LatentSync/issues/369). Chỉ dùng thử nghiệm với media được phép.
+
+## Chạy thử GPU miễn phí
+
+[Xem hướng dẫn ZeroGPU cộng đồng (chỉ video mẫu công khai)](ZEROGPU.vi.md). Đây là đường thử bổ sung; không thay thế checkpoint ByteDance chính thức.

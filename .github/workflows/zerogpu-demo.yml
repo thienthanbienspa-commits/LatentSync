@@ -1,0 +1,55 @@
+name: Free ZeroGPU lip-sync demo (community)
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/zerogpu-demo.yml'
+      - 'studio/zerogpu_demo.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zerogpu-community-demo
+  cancel-in-progress: false
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check secret before contacting external service
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [[ -z "$HF_TOKEN" ]]; then
+            echo "::error::Add an HF_TOKEN secret from a free personal Hugging Face account. No external request made."
+            exit 1
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install client and media tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          python -m pip install 'gradio_client>=1.8,<3' 'huggingface_hub>=0.30,<2'
+      - name: Prepare 3-second official public sample
+        run: |
+          python studio/prepare.py --video assets/demo1_video.mp4 --audio assets/demo1_audio.wav --max-seconds 3 --out work/free-demo
+      - name: Run one free community ZeroGPU inference
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python studio/zerogpu_demo.py
+      - name: Verify demo output
+        run: |
+          python studio/prepare.py --verify work/free-result/zerogpu-community-demo.mp4
+          echo 'Community ZeroGPU demo rendered; not a validation of exact ByteDance 1.6 weights or visual quality.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload public demo only
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerogpu-community-demo
+          path: work/free-result/zerogpu-community-demo.mp4
+          retention-days: 3
+          if-no-files-found: error
