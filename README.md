@@ -1,5 +1,7 @@
 <h1 align="center">LatentSync</h1>
 
+> **VAN HI LatentSync Studio**: [Hướng dẫn GitHub Actions bằng tiếng Việt](studio/README.vi.md) — thử nghiệm CPU và render 1.6 trên GPU runner đã cấu hình.
+
 <div align="center">
 
 [![arXiv](https://img.shields.io/badge/arXiv-Paper-b31b1b.svg?logo=arXiv)](https://arxiv.org/abs/2412.09262)

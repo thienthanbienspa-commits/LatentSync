@@ -1,0 +1,158 @@
+name: LatentSync Studio 1.6
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/latentsync-studio.yml'
+      - 'studio/**'
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'demo = ByteDance sample; drive = private Google Drive input.mp4'
+        type: choice
+        options: [demo, drive]
+        default: demo
+      seconds:
+        description: 'Clip duration limit in seconds (1-30)'
+        type: number
+        default: 15
+      steps:
+        description: 'Inference steps (20-50)'
+        type: number
+        default: 20
+      media_consent:
+        description: 'For Drive: I have permission to modify the person’s video'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: latentsync-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  smoke:
+    name: CPU input preparation smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Prepare an embedded-audio MP4 and verify
+        run: |
+          mkdir -p work
+          ffmpeg -hide_banner -loglevel error -y -i assets/demo1_video.mp4 -i assets/demo1_audio.wav -t 3 -map 0:v:0 -map 1:a:0 -c:v libx264 -c:a aac -shortest work/demo-embedded.mp4
+          python3 studio/prepare.py --video work/demo-embedded.mp4 --max-seconds 3 --out work/prepared
+          python3 studio/prepare.py --verify work/demo-embedded.mp4
+          if python3 studio/prepare.py --video work/prepared/video.mp4 --out work/should-fail; then
+            echo "ERROR: expected audio-free input rejection"
+            exit 1
+          fi
+          echo "PASS: embedded-audio preparation and missing-audio rejection" >> "$GITHUB_STEP_SUMMARY"
+          echo "This is a CPU preparation test, not lip-sync inference." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload public demo preparation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-preparation-report
+          path: work/prepared/prepare-report.json
+          retention-days: 3
+          if-no-files-found: error
+
+  gpu-preflight:
+    name: Validate manual GPU request
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check configuration
+        env:
+          GPU_RUNNER: ${{ vars.LATENTSYNC_GPU_RUNNER }}
+          INPUT_SOURCE: ${{ inputs.source }}
+          INPUT_SECONDS: ${{ inputs.seconds }}
+          INPUT_STEPS: ${{ inputs.steps }}
+          CONSENT: ${{ inputs.media_consent }}
+        run: |
+          test -n "$GPU_RUNNER" || { echo "::error::Set repository variable LATENTSYNC_GPU_RUNNER to an approved Linux GPU runner with at least 18 GB VRAM."; exit 1; }
+          if [[ "$INPUT_SOURCE" == "drive" && "$CONSENT" != "true" ]]; then
+            echo "::error::Please confirm permission to process the Drive video."
+            exit 1
+          fi
+          [[ "$INPUT_SECONDS" =~ ^[0-9]+$ ]] && (( INPUT_SECONDS >= 1 && INPUT_SECONDS <= 30 ))
+          [[ "$INPUT_STEPS" =~ ^[0-9]+$ ]] && (( INPUT_STEPS >= 20 && INPUT_STEPS <= 50 ))
+
+  inference:
+    name: LatentSync 1.6 GPU inference
+    if: github.event_name == 'workflow_dispatch' && vars.LATENTSYNC_GPU_RUNNER != ''
+    needs: [smoke, gpu-preflight]
+    runs-on: ${{ vars.LATENTSYNC_GPU_RUNNER }}
+    timeout-minutes: 60
+    env:
+      INPUT_SOURCE: ${{ inputs.source }}
+      INPUT_SECONDS: ${{ inputs.seconds }}
+      INPUT_STEPS: ${{ inputs.steps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check NVIDIA GPU
+        run: |
+          nvidia-smi
+          nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '$1 >= 18000 {good=1} END {exit !good}' || { echo "::error::LatentSync 1.6 needs a GPU with at least 18 GB VRAM."; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install system libraries and model requirements
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0 rclone build-essential
+          python -m pip install --upgrade pip setuptools wheel cython
+          python -m pip install -r requirements.txt
+          python -c 'import torch; assert torch.cuda.is_available(), "CUDA not available"; print(torch.cuda.get_device_name(0))'
+      - name: Configure private Google Drive input (Drive only)
+        if: inputs.source == 'drive'
+        env:
+          RCLONE_CONFIG_BASE64: ${{ secrets.RCLONE_CONFIG_BASE64 }}
+        run: |
+          test -n "$RCLONE_CONFIG_BASE64" || { echo "::error::Missing RCLONE_CONFIG_BASE64 secret."; exit 1; }
+          umask 077
+          mkdir -p work
+          printf '%s' "$RCLONE_CONFIG_BASE64" | base64 -d > "$RUNNER_TEMP/latentsync-rclone.conf"
+          rclone --config "$RUNNER_TEMP/latentsync-rclone.conf" copyto 'gdrive:LatentSync/input.mp4' work/input.mp4
+      - name: Prepare input
+        run: |
+          if [[ "$INPUT_SOURCE" == "demo" ]]; then
+            python studio/prepare.py --video assets/demo1_video.mp4 --audio assets/demo1_audio.wav --max-seconds "$INPUT_SECONDS"
+          else
+            python studio/prepare.py --video work/input.mp4 --max-seconds "$INPUT_SECONDS"
+          fi
+      - name: Download official 1.6 weights
+        run: |
+          huggingface-cli download ByteDance/LatentSync-1.6 whisper/tiny.pt latentsync_unet.pt --local-dir checkpoints
+      - name: Generate synchronized video
+        run: |
+          mkdir -p work/output
+          python -m scripts.inference --unet_config_path configs/unet/stage2_512.yaml --inference_ckpt_path checkpoints/latentsync_unet.pt --inference_steps "$INPUT_STEPS" --guidance_scale 1.5 --enable_deepcache --video_path work/input/video.mp4 --audio_path work/input/audio.wav --video_out_path work/output/lipsync.mp4 --temp_dir work/model-temp
+          python studio/prepare.py --verify work/output/lipsync.mp4
+          echo "Inference completed; manually review visual quality." >> "$GITHUB_STEP_SUMMARY"
+      - name: Downloadable demo output (public sample only)
+        if: inputs.source == 'demo'
+        uses: actions/upload-artifact@v4
+        with:
+          name: latentsync-1.6-demo
+          path: work/output/lipsync.mp4
+          retention-days: 3
+          if-no-files-found: error
+      - name: Save private Drive output
+        if: inputs.source == 'drive'
+        run: |
+          rclone --config "$RUNNER_TEMP/latentsync-rclone.conf" copyto work/output/lipsync.mp4 "gdrive:LatentSync/output/lipsync-${GITHUB_RUN_ID}.mp4"
+          echo "Saved output to the configured Google Drive; no public artifact." >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean input media and credentials
+        if: always()
+        run: |
+          rm -rf work
+          rm -f "$RUNNER_TEMP/latentsync-rclone.conf"
